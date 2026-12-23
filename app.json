@@ -3,7 +3,7 @@
     "name": "wifimonitorPLUS",
     "slug": "wifimonitorPLUS",
     "version": "1.0.8",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,

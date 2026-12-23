@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import {
-  View, Text, TouchableOpacity, StyleSheet,
+  View, Text, TouchableOpacity, StyleSheet, ScrollView,
   TextInput, Alert, ActivityIndicator, I18nManager,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -116,7 +116,13 @@ export default function OnboardingScreen({ onComplete }) {
         <Text style={styles.headerSub}>v{version} · Setup</Text>
       </View>
 
-      <View style={styles.content}>
+      {/* Scrolls so the form stays reachable in landscape and on short
+          screens, now that the activity is no longer locked to portrait. */}
+      <ScrollView
+        style={styles.contentScroll}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+      >
 
         {/* Checking */}
         {step === "checking" && (
@@ -256,7 +262,7 @@ export default function OnboardingScreen({ onComplete }) {
           </View>
         )}
 
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -266,7 +272,8 @@ const styles = StyleSheet.create({
   header:        { backgroundColor: "#2563EB", paddingVertical: 20, paddingHorizontal: 24, direction: "ltr" },
   headerTitle:   { color: "#fff", fontSize: 22, fontWeight: "700", textAlign: "left", writingDirection: "ltr" },
   headerSub:     { color: "#BFDBFE", fontSize: 13, marginTop: 2, textAlign: "left" },
-  content:       { flex: 1, padding: 24, direction: "ltr" },
+  contentScroll: { flex: 1 },
+  content:       { flexGrow: 1, padding: 24, direction: "ltr" },
   center:        { flex: 1, justifyContent: "center", alignItems: "center" },
   loadingText:   { color: "#94A3B8", fontSize: 16, marginTop: 16 },
   title:         { color: "#F1F5F9", fontSize: 22, fontWeight: "700", marginBottom: 20, textAlign: "left" },
