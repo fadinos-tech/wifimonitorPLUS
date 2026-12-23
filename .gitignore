@@ -56,3 +56,7 @@ android/gradle.properties
 
 # IDE
 .idea/
+
+# Build artifacts
+*.apk
+*.aab

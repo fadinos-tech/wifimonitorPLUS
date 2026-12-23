@@ -1,5 +1,5 @@
 // ─── Ping Service ─────────────────────────────────────────
-// מבצע 3 פינגים לכל יעד וחושב ממוצע
+// Pings each target 3 times and averages the result
 
 export async function pingHost(host, count = 3) {
   const results = [];
@@ -7,11 +7,11 @@ export async function pingHost(host, count = 3) {
   for (let i = 0; i < count; i++) {
     const result = await singlePing(host);
     results.push(result);
-    // המתן 200ms בין פינגים
+    // Wait 200ms between pings
     await sleep(200);
   }
 
-  // סנן תוצאות שנכשלו
+  // Drop failed results
   const successful = results.filter((r) => r.success);
   const failed     = results.filter((r) => !r.success);
 
@@ -39,7 +39,7 @@ export async function pingHost(host, count = 3) {
   };
 }
 
-// ─── פינג בודד ────────────────────────────────────────────
+// ─── Single ping ──────────────────────────────────────────
 async function singlePing(host) {
   const start = Date.now();
 
@@ -55,7 +55,7 @@ async function singlePing(host) {
     clearTimeout(timeout);
     return { success: true, latency: Date.now() - start };
   } catch (err) {
-    // אם השרת דחה את הבקשה אבל ענה — זה עדיין הצלחה
+    // The server rejecting the request but answering still counts as reachable
     const latency = Date.now() - start;
     if (latency < 3000) {
       return { success: true, latency };
@@ -64,19 +64,19 @@ async function singlePing(host) {
   }
 }
 
-// ─── פינג לכל היעדים ──────────────────────────────────────
+// ─── Ping every target ────────────────────────────────────
 export async function pingAllTargets(targets) {
   const results = {};
 
-  // Gateway תמיד ראשון
+  // Gateway always first
   if (targets.gateway) {
     results.gateway = await pingHost(targets.gateway);
   }
 
-  // Internet ping (8.8.8.8) תמיד
+  // Internet ping (8.8.8.8) always runs
   results.internet = await pingHost("8.8.8.8");
 
-  // DNS ויעדים נוספים במקביל
+  // DNS and any extra targets, in parallel
   const dnsTargets = targets.dns || [];
   const dnsResults = await Promise.all(
     dnsTargets
@@ -94,7 +94,7 @@ export async function pingAllTargets(targets) {
   return results;
 }
 
-// ─── עזר ──────────────────────────────────────────────────
+// ─── Helpers ──────────────────────────────────────────────
 function average(arr) {
   return arr.reduce((a, b) => a + b, 0) / arr.length;
 }

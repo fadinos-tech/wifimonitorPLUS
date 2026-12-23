@@ -52,20 +52,30 @@ class ScanForegroundService : Service() {
     private var deviceId: String? = null
 
     // ─── Intervals ─────────────────────────────────────────
-    private val PING_INTERVAL_MS   = 1_000L  // כל שנייה
-    private val WIFI_INTERVAL_S    = 30L     // כל 30 שניות
-    private val UPLOAD_INTERVAL_S  = 30L     // כל 30 שניות
-    private val NEARBY_INTERVAL_MS = 15 * 60 * 1000L // כל 15 דקות
-    private val LAN_INTERVAL_S     = 15 * 60L        // כל 15 דקות
-    private val LAN_INTERVAL_MS    = 15 * 60 * 1000L // כל 15 דקות
-    private val BATTERY_INTERVAL_MS = 5 * 60 * 1000L // כל 5 דקות
-    private val PUBLIC_IP_INTERVAL_MS = 5 * 60 * 1000L // כל 5 דקות
+    // The ping tick fires every second, but actual network work is throttled
+    // to PING_INTERVAL_SCREEN_OFF_MS while the screen is off. Pinging twice a
+    // second around the clock was the main cause of Android's "unusual battery
+    // usage" warning.
+    private val PING_TICK_MS                = 1_000L
+    private val PING_INTERVAL_SCREEN_ON_MS  = 1_000L   // every second while in use
+    private val PING_INTERVAL_SCREEN_OFF_MS = 15_000L  // every 15s with the screen off
+    private val WIFI_INTERVAL_S    = 30L     // every 30 seconds
+    private val UPLOAD_INTERVAL_S  = 30L     // every 30 seconds
+    private val NEARBY_INTERVAL_MS = 15 * 60 * 1000L // every 15 minutes
+    private val LAN_INTERVAL_S     = 15 * 60L        // every 15 minutes
+    private val LAN_INTERVAL_MS    = 15 * 60 * 1000L // every 15 minutes
+    private val BATTERY_INTERVAL_MS = 5 * 60 * 1000L // every 5 minutes
+    private val PUBLIC_IP_INTERVAL_MS = 5 * 60 * 1000L // every 5 minutes
 
-    // ─── Ping buffer — נאגר בין uploads ──────────────────
+    // Safety net: a wake lock is never held longer than this per work item.
+    private val WAKELOCK_TIMEOUT_MS = 60_000L
+    private var lastPingAt = 0L
+
+    // ─── Ping buffer — accumulated between uploads ───────
     data class PingReading(val gatewayMs: Int, val internetMs: Int, val ts: Long = System.currentTimeMillis())
     private val pingBuffer = CopyOnWriteArrayList<PingReading>()
 
-    // ─── WiFi snapshot נוכחי ─────────────────────────────
+    // ─── Current WiFi snapshot ───────────────────────────
     @Volatile private var currentWifi: WifiSnapshot? = null
     data class WifiSnapshot(
         val ssid: String, val bssid: String, val rssi: Int,
@@ -97,7 +107,7 @@ class ScanForegroundService : Service() {
     // ─── Retry queue ──────────────────────────────────────
     private val retryQueue = LinkedBlockingQueue<Map<String, Any>>(100)
 
-    // ─── NetworkCallback — WiFi info ב-Android 13+ ────────
+    // ─── NetworkCallback — WiFi info on Android 13+ ──────
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var activeWifiInfo: WifiInfo? = null
 
@@ -121,7 +131,7 @@ class ScanForegroundService : Service() {
         }
     }
 
-    // ─── Roaming receiver — מיידי כשWiFi משתנה ────────────
+    // ─── Roaming receiver — fires as soon as WiFi changes ─
     private val wifiStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             if (intent.action == WifiManager.NETWORK_STATE_CHANGED_ACTION) {
@@ -142,7 +152,10 @@ class ScanForegroundService : Service() {
         super.onCreate()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WifiMonitor::ScanLock")
-        wakeLock?.setReferenceCounted(false)
+        // Reference counted: several executors take it at once, and each
+        // releases its own hold. It is acquired per work item, never kept
+        // for the lifetime of the service.
+        wakeLock?.setReferenceCounted(true)
         currentScreenState = if (pm.isInteractive) "on" else "off"
 
         // Screen receiver
@@ -152,19 +165,20 @@ class ScanForegroundService : Service() {
             addAction(Intent.ACTION_USER_PRESENT)
         })
 
-        // WiFi state receiver לroaming מיידי
+        // WiFi state receiver for immediate roaming detection
         registerReceiver(wifiStateReceiver, IntentFilter(WifiManager.NETWORK_STATE_CHANGED_ACTION))
 
-        // NetworkCallback לAndroid 13+
+        // NetworkCallback for Android 13+
         setupNetworkCallback()
 
-        // התחברות אנונימית — השירות עולה גם באתחול הטלפון, בלי שה-JS רץ
+        // Anonymous sign-in: the service also starts on boot, with no JS running
         ensureAuth()
     }
 
     // ─── Anonymous auth ───────────────────────────────────
-    // ה-token נשמר מקומית, ולכן בדרך כלל currentUser כבר קיים.
-    // כישלון כאן לא עוצר את הסריקות — ה-rules עדיין מתירים כתיבה ללא auth.
+    // The token is cached locally, so currentUser usually already exists.
+    // A failure here does not stop scanning: the rules still allow
+    // unauthenticated writes.
     private fun ensureAuth() {
         try {
             val auth = com.google.firebase.auth.FirebaseAuth.getInstance()
@@ -184,17 +198,17 @@ class ScanForegroundService : Service() {
         if (homeId   != null) savePref("homeId",   homeId!!)
         if (deviceId != null) savePref("deviceId", deviceId!!)
 
-        // חובה תוך 5 שניות מ-startForegroundService(), אחרת המערכת מקריסה את התהליך
+        // Required within 5s of startForegroundService(), or the system kills the process
         startForegroundNotification()
 
-        // אין session (המשתמש עזב Home) — אל תסרוק ואל תשאיר התראה תלויה
+        // No session (the user left the Home): do not scan, leave no stray notification
         if (homeId == null || deviceId == null) {
             android.util.Log.d("NativeScan", "No session — stopping service")
             stopSelf()
             return START_NOT_STICKY
         }
 
-        // UPLOAD_NOW — upload מיידי
+        // UPLOAD_NOW — upload straight away
         if (intent?.getStringExtra("action") == "UPLOAD_NOW") {
             android.util.Log.d("NativeScan", "Manual upload triggered")
             Thread { doUpload(force = true) }.start()
@@ -203,23 +217,22 @@ class ScanForegroundService : Service() {
 
         if (!isRunning) {
             isRunning = true
-            if (wakeLock?.isHeld == false) wakeLock?.acquire()
             loadRetryQueue()
 
-            // Ping כל שנייה
-            pingExecutor.scheduleAtFixedRate({ doPing() }, 0, PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
+            // Ping tick every second; doPing() throttles itself by screen state
+            pingExecutor.scheduleAtFixedRate({ doPing() }, 0, PING_TICK_MS, TimeUnit.MILLISECONDS)
 
-            // WiFi scan כל 30 שניות
-            wifiExecutor.scheduleAtFixedRate({ doWifiScan() }, 0, WIFI_INTERVAL_S, TimeUnit.SECONDS)
+            // WiFi scan every 30 seconds
+            wifiExecutor.scheduleAtFixedRate({ withWakeLock { doWifiScan() } }, 0, WIFI_INTERVAL_S, TimeUnit.SECONDS)
 
-            // Upload כל 30 שניות
-            uploadExecutor.scheduleAtFixedRate({ doUpload() }, UPLOAD_INTERVAL_S, UPLOAD_INTERVAL_S, TimeUnit.SECONDS)
+            // Upload every 30 seconds
+            uploadExecutor.scheduleAtFixedRate({ withWakeLock { doUpload() } }, UPLOAD_INTERVAL_S, UPLOAD_INTERVAL_S, TimeUnit.SECONDS)
 
-            // Retry כל דקה
-            retryExecutor.scheduleAtFixedRate({ flushRetryQueue() }, 60, 60, TimeUnit.SECONDS)
+            // Retry every minute
+            retryExecutor.scheduleAtFixedRate({ withWakeLock { flushRetryQueue() } }, 60, 60, TimeUnit.SECONDS)
 
-            // LAN scan — בהתחלה וכל 15 דקות
-            lanExecutor.scheduleAtFixedRate({ doLanScan() }, 0, LAN_INTERVAL_S, TimeUnit.SECONDS)
+            // LAN scan — at start and every 15 minutes
+            lanExecutor.scheduleAtFixedRate({ withWakeLock { doLanScan() } }, 0, LAN_INTERVAL_S, TimeUnit.SECONDS)
 
             android.util.Log.d("NativeScan", "Started: homeId=$homeId")
         }
@@ -233,7 +246,7 @@ class ScanForegroundService : Service() {
         uploadExecutor.shutdownNow()
         retryExecutor.shutdownNow()
         lanExecutor.shutdownNow()
-        if (wakeLock?.isHeld == true) wakeLock?.release()
+        try { while (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(wifiStateReceiver) } catch (_: Exception) {}
         networkCallback?.let {
@@ -245,7 +258,7 @@ class ScanForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    // ─── NetworkCallback לAndroid 12+ ─────────────────────
+    // ─── NetworkCallback for Android 12+ ─────────────────
     private fun setupNetworkCallback() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -383,25 +396,48 @@ class ScanForegroundService : Service() {
         }
     }
 
-    // ─── Ping כל שנייה ────────────────────────────────────
+    // ─── Ping ─────────────────────────────────────────────
+    // Called once a second, but only does network work when the configured
+    // interval for the current screen state has elapsed.
     private fun doPing() {
+        val now = System.currentTimeMillis()
+        val interval = if (currentScreenState == "on") PING_INTERVAL_SCREEN_ON_MS
+                       else PING_INTERVAL_SCREEN_OFF_MS
+        if (now - lastPingAt < interval) return
+        lastPingAt = now
+
         val wifi = currentWifi ?: return
         if (wifi.gateway.isEmpty() || wifi.gateway == "0.0.0.0") return
-        val gwMs  = pingHost(wifi.gateway)
-        val netMs = pingHost("8.8.8.8")
-        if (gwMs >= 0 || netMs >= 0) {
+
+        withWakeLock {
+            val gwMs  = pingHost(wifi.gateway)
+            val netMs = pingHost("8.8.8.8")
+            // Record every attempt, failures included. An empty buffer must
+            // mean "no ping ran this cycle" and nothing else, so that
+            // doUpload() can tell a Doze gap apart from a real outage.
             pingBuffer.add(PingReading(gwMs, netMs))
-            // שמור רק 60 readings אחרונים (דקה)
+            // Keep only the most recent 60 readings
             while (pingBuffer.size > 60) pingBuffer.removeAt(0)
         }
     }
 
-    // ─── WiFi scan כל 30 שניות ────────────────────────────
+    // Holds the partial wake lock only for the duration of one work item.
+    private inline fun <T> withWakeLock(block: () -> T): T {
+        val wl = wakeLock
+        try { wl?.acquire(WAKELOCK_TIMEOUT_MS) } catch (_: Exception) {}
+        try {
+            return block()
+        } finally {
+            try { if (wl?.isHeld == true) wl.release() } catch (_: Exception) {}
+        }
+    }
+
+    // ─── WiFi scan every 30 seconds ──────────────────────
     private fun doWifiScan() {
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
 
-            // WiFi info — Android 12+ דרך NetworkCallback, ישן דרך connectionInfo
+            // WiFi info — Android 12+ via NetworkCallback, older via connectionInfo
             @Suppress("DEPRECATION")
             val wifiInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 activeWifiInfo ?: wm.connectionInfo
@@ -414,7 +450,7 @@ class ScanForegroundService : Service() {
             val rssi  = wifiInfo?.rssi ?: -100
             val freq  = wifiInfo?.frequency ?: 0
 
-            // TX/RX — Link Speed מ-wifiInfo
+            // TX/RX — link speed from wifiInfo
             @Suppress("DEPRECATION")
             val txSpeed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 wifiInfo?.txLinkSpeedMbps ?: 0
@@ -526,7 +562,7 @@ class ScanForegroundService : Service() {
         }
     }
 
-    // ─── Upload כל 30 שניות ───────────────────────────────
+    // ─── Upload every 30 seconds ─────────────────────────
     private fun doUpload(force: Boolean = false) {
         val hId  = homeId   ?: return
         val dId  = deviceId ?: return
@@ -543,8 +579,17 @@ class ScanForegroundService : Service() {
             // will be saved after scan is built
         }
 
-        // ממוצע pings
+        // Ping averages.
+        // With the screen off the ping runs every 15s instead of every second,
+        // and Doze can delay it further, so the buffer may legitimately be
+        // empty. Reporting that as 100% packet loss would invent an outage
+        // that never happened — skip the scan instead and let the next upload
+        // carry the data. A forced upload still goes through.
         val readings = pingBuffer.toList()
+        if (readings.isEmpty() && !force) {
+            android.util.Log.d("doUpload", "No ping readings this cycle — skipping")
+            return
+        }
         val gwReadings  = readings.filter { it.gatewayMs >= 0 }.map { it.gatewayMs }
         val netReadings = readings.filter { it.internetMs >= 0 }.map { it.internetMs }
 
@@ -557,7 +602,7 @@ class ScanForegroundService : Service() {
         val netLoss    = if (readings.isEmpty())   100 else
             ((readings.count { it.internetMs < 0 } * 100) / readings.size)
 
-        // נקה buffer אחרי upload
+        // Clear the buffer after uploading
         pingBuffer.clear()
 
         // Signal score
@@ -637,7 +682,7 @@ class ScanForegroundService : Service() {
         android.util.Log.d("NativeScan", "Upload: rssi=$rssi gw=$gwLatency net=$netLatency samples=${readings.size}")
     }
 
-    // ─── LAN scan כל 15 דקות ──────────────────────────────
+    // ─── LAN scan every 15 minutes ───────────────────────
     private fun doLanScan() {
         val hId  = homeId   ?: return
         val dId  = deviceId ?: return

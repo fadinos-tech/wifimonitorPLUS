@@ -102,25 +102,25 @@ export default function HomeScreen({ homeId, deviceId, deviceName, inviteCode: s
   async function handleStart() {
     setWifiError(null);
 
-    // בדוק הרשאות
+    // Check permissions
     const ok = await requestWifiPermissions();
     if (!ok) {
       Alert.alert("Permission Required", "Location permission is required.");
       return;
     }
 
-    // בדוק שWiFi מחובר
+    // Check that WiFi is connected
     let wifi = null;
     try { wifi = await getCurrentWifi(); } catch {}
 
     if (!wifi?.ssid) {
-      setWifiError("לא מחובר לרשת WiFi. אנא התחבר לרשת ולחץ שוב.");
+      setWifiError("Not connected to a WiFi network. Please connect and try again.");
       return;
     }
 
-    // בדוק שה SSID תואם ל Home (אם homeSsid מוגדר)
+    // Check the SSID matches the Home (when homeSsid is set)
     if (homeSsid && wifi.ssid !== homeSsid) {
-      setWifiError(`מחובר לרשת "${wifi.ssid}" אך ה-Home מוגדר לרשת "${homeSsid}". אנא התחבר לרשת הנכונה.`);
+      setWifiError(`Connected to "${wifi.ssid}", but this Home is set to "${homeSsid}". Please connect to the correct network.`);
       return;
     }
 

@@ -33,8 +33,9 @@ class ForegroundServiceModule(private val reactContext: ReactApplicationContext)
         android.util.Log.d("ForegroundService", "Stopped")
     }
 
-    // עוזבים Home: לעצור את השירות *ולמחוק* את ה-session הנייטיבי.
-    // בלי זה השירות היה עולה שוב באתחול הטלפון וממשיך להעלות לבית הישן.
+    // Leaving a Home: stop the service *and* erase the native session.
+    // Without this the service would come back on the next boot and keep
+    // uploading to the old Home.
     @ReactMethod
     fun clearSession(promise: Promise) {
         try {

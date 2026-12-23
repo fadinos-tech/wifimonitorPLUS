@@ -4,6 +4,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import OnboardingScreen from "./src/screens/OnboardingScreen";
 import HomeScreen from "./src/screens/HomeScreen";
 import { getSession } from "./src/services/sessionService";
+import { clearNativeSession } from "./src/services/foregroundService";
 import { checkForUpdate } from "./src/services/versionService";
 import { ensureSignedIn } from "./src/services/authService";
 
@@ -17,6 +18,14 @@ export default function App() {
       const saved = await getSession();
       if (saved?.homeId && saved?.deviceId) {
         setSession(saved);
+      } else {
+        // The native service keeps its own copy of the session in
+        // SharedPreferences, separate from this one. If that copy survives
+        // while this one is gone — e.g. after upgrading from a build that
+        // never cleared it — the service keeps scanning on every boot while
+        // the UI shows onboarding, and Android reports unusual battery usage.
+        // There is no session here, so there must not be one there either.
+        await clearNativeSession().catch(() => {});
       }
       setLoading(false);
     }

@@ -1,7 +1,7 @@
 import WifiManager from "react-native-wifi-reborn";
 import { PermissionsAndroid, Platform, NativeModules } from "react-native";
 
-// ─── בקש הרשאות ───────────────────────────────────────────
+// ─── Request permissions ──────────────────────────────────
 export async function requestWifiPermissions() {
   if (Platform.OS !== "android") return false;
 
@@ -11,7 +11,7 @@ export async function requestWifiPermissions() {
       PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION,
     ];
 
-    // אנדרואיד 13+ דורש NEARBY_WIFI_DEVICES
+    // Android 13+ requires NEARBY_WIFI_DEVICES
     if (Platform.Version >= 33) {
       permissions.push("android.permission.NEARBY_WIFI_DEVICES");
     }
@@ -30,16 +30,16 @@ export async function requestWifiPermissions() {
   }
 }
 
-// ─── סריקת WiFi ───────────────────────────────────────────
+// ─── WiFi scan ────────────────────────────────────────────
 export async function scanWifi() {
   try {
     console.log("Starting WiFi scan...");
 
-    // קבל מידע על הרשת הנוכחית
+    // Read details of the current network
     const current = await getCurrentWifi();
     console.log("Current WiFi:", JSON.stringify(current));
 
-    // נסה לסרוק רשתות בסביבה
+    // Try scanning for nearby networks
     let networks = [];
     try {
       networks = await WifiManager.loadWifiList();
@@ -67,7 +67,7 @@ export async function scanWifi() {
   }
 }
 
-// ─── קרא TX/RX מ-/proc/net/dev ───────────────────────────
+// ─── Read TX/RX from /proc/net/dev ───────────────────────
 let lastRxBytes = 0;
 let lastTxBytes = 0;
 let lastSpeedTime = 0;
@@ -77,7 +77,7 @@ async function getWifiSpeed() {
     const { RNFS } = require("react-native-fs");
     const content = await RNFS.readFile("/proc/net/dev", "utf8");
     const lines = content.split("\n");
-    // חפש wlan0 או wlan1
+    // Look for wlan0 or wlan1
     const wlanLine = lines.find(l => l.trim().startsWith("wlan"));
     if (!wlanLine) return { tx_speed: null, rx_speed: null };
 
@@ -108,7 +108,7 @@ async function getWifiSpeed() {
   }
 }
 
-// ─── מידע על הרשת הנוכחית ─────────────────────────────────
+// ─── Details of the current network ───────────────────────
 export async function getCurrentWifi() {
   try {
     const results = await Promise.allSettled([
@@ -125,7 +125,7 @@ export async function getCurrentWifi() {
     const frequency = results[3].status === "fulfilled" ? results[3].value : 0;
     const ip        = results[4].status === "fulfilled" ? results[4].value : "";
 
-    // קרא TX/RX speed
+    // Read TX/RX speed
     const { tx_speed, rx_speed } = await getWifiSpeed();
 
     console.log("WiFi data:", { ssid, bssid, rssi, frequency, ip, tx_speed, rx_speed });
@@ -147,7 +147,7 @@ export async function getCurrentWifi() {
   }
 }
 
-// ─── עזר: תדר → ערוץ ──────────────────────────────────────
+// ─── Helper: frequency → channel ──────────────────────────
 export function frequencyToChannel(freq) {
   if (!freq) return 0;
   if (freq >= 2412 && freq <= 2484) return Math.round((freq - 2412) / 5) + 1;
@@ -156,7 +156,7 @@ export function frequencyToChannel(freq) {
   return 0;
 }
 
-// ─── עזר: תדר → Band ──────────────────────────────────────
+// ─── Helper: frequency → band ─────────────────────────────
 export function frequencyToBand(freq) {
   if (!freq) return "Unknown";
   if (freq >= 2400 && freq < 2500) return "2.4 GHz";

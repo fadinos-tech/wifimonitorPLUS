@@ -15,7 +15,7 @@ class ScreenStateModule(private val ctx: ReactApplicationContext) :
 
     override fun getName() = "ScreenStateModule"
 
-    // ─── קרא את מצב המסך הנוכחי ──────────────────────────
+    // ─── Read the current screen state ───────────────────
     @ReactMethod
     fun getScreenState(promise: Promise) {
         try {
@@ -27,7 +27,7 @@ class ScreenStateModule(private val ctx: ReactApplicationContext) :
         }
     }
 
-    // ─── התחל להאזין לאירועי מסך ─────────────────────────
+    // ─── Start listening for screen events ───────────────
     @ReactMethod
     fun startListening() {
         if (receiver != null) return
@@ -53,7 +53,7 @@ class ScreenStateModule(private val ctx: ReactApplicationContext) :
         ctx.registerReceiver(receiver, filter)
     }
 
-    // ─── הפסק להאזין ─────────────────────────────────────
+    // ─── Stop listening ──────────────────────────────────
     @ReactMethod
     fun stopListening() {
         receiver?.let {
@@ -62,7 +62,7 @@ class ScreenStateModule(private val ctx: ReactApplicationContext) :
         }
     }
 
-    // ─── שלח event ל-JS ───────────────────────────────────
+    // ─── Emit an event to JS ─────────────────────────────
     private fun sendEvent(eventName: String) {
         ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             ?.emit("ScreenStateEvent", eventName)
